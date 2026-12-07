@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace CiA.EdsEditor.Core.Models;
 
@@ -38,6 +39,54 @@ public sealed class OdObject
     /// 判斷是否為複合結構物件（ARRAY / RECORD）
     /// </summary>
     public bool IsComplex => ObjectType is OdObjectType.Array or OdObjectType.Record || SubObjects.Count > 0;
+
+    /// <summary>
+    /// 依目前 SubObjects 自動同步 sub 0x00（最高子索引數，不含 0xFF）與 SubNumber
+    /// </summary>
+    public void SyncSubIndexCount(bool ensureSub0 = false)
+    {
+        byte highestSub = 0;
+        foreach (byte k in SubObjects.Keys)
+        {
+            if (k > 0 && k < 255 && k > highestSub)
+                highestSub = k;
+        }
+
+        if (ensureSub0 && !SubObjects.ContainsKey(0))
+        {
+            SubObjects[0] = new OdSubObject
+            {
+                SubIndex = 0,
+                ParameterName = "Number of Entries",
+                ObjectType = OdObjectType.Var,
+                DataType = OdDataType.Unsigned8,
+                RawDataTypeCode = (ushort)OdDataType.Unsigned8,
+                AccessType = OdAccessType.Ro,
+                RawAccessType = "ro",
+                DefaultValue = highestSub.ToString(CultureInfo.InvariantCulture)
+            };
+        }
+        else if (SubObjects.TryGetValue(0, out var sub0))
+        {
+            sub0.DefaultValue = FormatCountPreservingRadix(sub0.DefaultValue, highestSub);
+            if (!string.IsNullOrWhiteSpace(sub0.ParameterValue))
+            {
+                sub0.ParameterValue = FormatCountPreservingRadix(sub0.ParameterValue, highestSub);
+            }
+        }
+
+        SubNumber = SubObjects.Count;
+    }
+
+    private static string FormatCountPreservingRadix(string existing, byte count)
+    {
+        string trimmed = existing.Trim();
+        if (trimmed.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            return $"0x{count:X2}";
+        if (trimmed.StartsWith("$", StringComparison.Ordinal))
+            return $"${count:X2}";
+        return count.ToString(CultureInfo.InvariantCulture);
+    }
 
     /// <summary>
     /// 複製物件副本

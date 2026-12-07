@@ -148,4 +148,96 @@ public sealed class CiAValidatorTests
 
         Assert.Contains(issues, i => i.RuleCode == "CIA301-005" && i.Severity == ValidationSeverity.Error);
     }
+
+    [Fact]
+    public void SyncSubIndexCount_OnAddAndDeleteSubObjects_KeepsSub0AndValidatorInSync()
+    {
+        var doc = EdsTemplateFactory.CreateMinimalCiA301Template();
+        var rec = new OdObject
+        {
+            Index = 0x2100,
+            ParameterName = "CellModule",
+            ObjectType = OdObjectType.Record
+        };
+        rec.SubObjects[0] = new OdSubObject
+        {
+            SubIndex = 0,
+            ParameterName = "Number of Entries",
+            DataType = OdDataType.Unsigned8,
+            RawDataTypeCode = (ushort)OdDataType.Unsigned8,
+            AccessType = OdAccessType.Ro,
+            RawAccessType = "ro",
+            DefaultValue = "0x01",
+            ParameterValue = "0x01"
+        };
+        rec.SubObjects[1] = new OdSubObject
+        {
+            SubIndex = 1,
+            ParameterName = "Cell1",
+            DataType = OdDataType.Unsigned16,
+            RawDataTypeCode = (ushort)OdDataType.Unsigned16,
+            AccessType = OdAccessType.Ro,
+            RawAccessType = "ro",
+            DefaultValue = "3300"
+        };
+        // 加入 0xFF 保留子索引不應計入最高子索引
+        rec.SubObjects[255] = new OdSubObject
+        {
+            SubIndex = 255,
+            ParameterName = "StructureInfo",
+            DataType = OdDataType.Unsigned32,
+            RawDataTypeCode = (ushort)OdDataType.Unsigned32,
+            AccessType = OdAccessType.Const,
+            RawAccessType = "const",
+            DefaultValue = "0"
+        };
+        doc.Objects[0x2100] = rec;
+
+        // 模擬新增 sub2 與 sub3 後自動同步
+        rec.SubObjects[2] = new OdSubObject
+        {
+            SubIndex = 2,
+            ParameterName = "Cell2",
+            DataType = OdDataType.Unsigned16,
+            RawDataTypeCode = (ushort)OdDataType.Unsigned16,
+            AccessType = OdAccessType.Ro,
+            RawAccessType = "ro",
+            DefaultValue = "3310"
+        };
+        rec.SyncSubIndexCount(ensureSub0: true);
+
+        Assert.Equal("0x02", rec.SubObjects[0].DefaultValue);
+        Assert.Equal("0x02", rec.SubObjects[0].ParameterValue);
+        Assert.Equal(4, rec.SubNumber);
+        Assert.DoesNotContain(CiAValidator.Validate(doc), i => i.RuleCode == "CIA301-007" && i.Index == 0x2100);
+
+        // 模擬刪除 sub2 後自動遞減
+        rec.SubObjects.Remove(2);
+        rec.SyncSubIndexCount(ensureSub0: false);
+
+        Assert.Equal("0x01", rec.SubObjects[0].DefaultValue);
+        Assert.Equal("0x01", rec.SubObjects[0].ParameterValue);
+        Assert.Equal(3, rec.SubNumber);
+        Assert.DoesNotContain(CiAValidator.Validate(doc), i => i.RuleCode == "CIA301-007" && i.Index == 0x2100);
+    }
+
+    [Fact]
+    public void SyncSubIndexCount_WhenSub0Missing_CreatesDecimalSub0()
+    {
+        var rec = new OdObject
+        {
+            Index = 0x2200,
+            ParameterName = "NoSub0Yet",
+            ObjectType = OdObjectType.Array
+        };
+        rec.SubObjects[1] = new OdSubObject { SubIndex = 1, ParameterName = "Item1" };
+        rec.SubObjects[2] = new OdSubObject { SubIndex = 2, ParameterName = "Item2" };
+
+        rec.SyncSubIndexCount(ensureSub0: true);
+
+        Assert.True(rec.SubObjects.ContainsKey(0));
+        Assert.Equal(OdDataType.Unsigned8, rec.SubObjects[0].DataType);
+        Assert.Equal("2", rec.SubObjects[0].DefaultValue);
+        Assert.Equal(3, rec.SubNumber);
+    }
 }

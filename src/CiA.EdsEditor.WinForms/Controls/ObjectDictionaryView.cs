@@ -20,6 +20,7 @@ public sealed class ObjectDictionaryView : UserControl
     private readonly Button _btnAddObj;
     private readonly Button _btnAddSub;
     private readonly Button _btnDelete;
+    private readonly ToolTip _toolTip;
 
     private readonly TreeView _tree;
     private readonly DataGridView _grid;
@@ -44,6 +45,7 @@ public sealed class ObjectDictionaryView : UserControl
     private ushort? _selectedIndex;
     private byte? _selectedSubIndex;
     private bool _isBinding;
+    private bool _isRebuilding;
 
     public event EventHandler? DocumentModified;
     public event EventHandler<string>? StatusReported;
@@ -55,6 +57,8 @@ public sealed class ObjectDictionaryView : UserControl
         BackColor = UiPalette.PageBack;
         DoubleBuffered = true;
 
+        _toolTip = new ToolTip();
+
         var topBar = new Panel
         {
             Size = new Size(1120, 46),
@@ -65,11 +69,11 @@ public sealed class ObjectDictionaryView : UserControl
         };
 
         var lblSearch = new Label { Text = "Search:", Location = new Point(12, 14), AutoSize = true, ForeColor = UiPalette.TextSecondary };
-        _txtSearch = new TextBox { Location = new Point(66, 10), Width = 200 };
+        _txtSearch = new TextBox { Location = new Point(66, 10), Width = 190 };
         UiPalette.StyleInput(_txtSearch);
 
-        var lblArea = new Label { Text = "Area:", Location = new Point(280, 14), AutoSize = true, ForeColor = UiPalette.TextSecondary };
-        _cboArea = new ComboBox { Location = new Point(320, 10), Width = 210, DropDownStyle = ComboBoxStyle.DropDownList };
+        var lblArea = new Label { Text = "Area:", Location = new Point(268, 14), AutoSize = true, ForeColor = UiPalette.TextSecondary };
+        _cboArea = new ComboBox { Location = new Point(308, 10), Width = 200, DropDownStyle = ComboBoxStyle.DropDownList };
         UiPalette.StyleInput(_cboArea);
         _cboArea.Items.AddRange(
         [
@@ -82,16 +86,32 @@ public sealed class ObjectDictionaryView : UserControl
         ]);
         _cboArea.SelectedIndex = 0;
 
-        _btnAddObj = new Button { Text = "+ Add Object", Size = new Size(105, 28), Anchor = AnchorStyles.Top | AnchorStyles.Right, Location = new Point(topBar.Width - 335, 9) };
-        UiPalette.StylePrimaryButton(_btnAddObj);
+        var actionPanel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Right,
+            AutoSize = true,
+            FlowDirection = FlowDirection.RightToLeft,
+            WrapContents = false,
+            BackColor = UiPalette.CardBack,
+            Margin = Padding.Empty,
+            Padding = new Padding(0, 1, 0, 0)
+        };
 
-        _btnAddSub = new Button { Text = "+ Add SubIndex", Size = new Size(118, 28), Anchor = AnchorStyles.Top | AnchorStyles.Right, Location = new Point(topBar.Width - 222, 9) };
-        UiPalette.StyleSecondaryButton(_btnAddSub);
-
-        _btnDelete = new Button { Text = "Delete", Size = new Size(86, 28), Anchor = AnchorStyles.Top | AnchorStyles.Right, Location = new Point(topBar.Width - 96, 9) };
+        _btnDelete = new Button { Text = "Delete", Size = new Size(134, 28), Margin = new Padding(8, 0, 0, 0) };
         UiPalette.StyleDangerButton(_btnDelete);
 
-        topBar.Controls.AddRange([lblSearch, _txtSearch, lblArea, _cboArea, _btnAddObj, _btnAddSub, _btnDelete]);
+        _btnAddSub = new Button { Text = "+ Sub (Complex Only)", Size = new Size(154, 28), Margin = new Padding(8, 0, 0, 0) };
+        UiPalette.StyleSecondaryButton(_btnAddSub);
+
+        _btnAddObj = new Button { Text = "+ New Object", Size = new Size(122, 28), Margin = new Padding(0) };
+        UiPalette.StylePrimaryButton(_btnAddObj);
+
+        _toolTip.SetToolTip(_btnAddObj, "新增一個新的主索引物件（例如 0x2000 廠商物件或 CiA 301 標準物件）");
+        _toolTip.SetToolTip(_btnAddSub, "僅 ARRAY / RECORD 複合物件可新增 SubIndex 子項目");
+        _toolTip.SetToolTip(_btnDelete, "刪除目前選取的物件或子索引");
+
+        actionPanel.Controls.AddRange([_btnDelete, _btnAddSub, _btnAddObj]);
+        topBar.Controls.AddRange([lblSearch, _txtSearch, lblArea, _cboArea, actionPanel]);
 
         // 主三欄配置（採用 Panel + Splitter 取代 SplitContainer，徹底杜絕 WinForms SplitContainer RepaintSplitterRect GDI+ 異常）
         var leftPanel = new Panel
@@ -254,6 +274,15 @@ public sealed class ObjectDictionaryView : UserControl
         _btnApplyProp.Click += (_, _) => ApplyPropertyEdits();
     }
 
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _toolTip.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
     public void LoadDocument(EdsDocument doc)
     {
         if (InvokeRequired)
@@ -306,9 +335,14 @@ public sealed class ObjectDictionaryView : UserControl
             if (row.Tag is EntryRef er && er.Index == index &&
                 (!subIndex.HasValue || er.SubIndex == subIndex))
             {
+                _grid.ClearSelection();
                 row.Selected = true;
-                _grid.CurrentCell = row.Cells[0];
-                _grid.FirstDisplayedScrollingRowIndex = Math.Max(0, row.Index - 2);
+                if (_grid.Visible)
+                {
+                    _grid.CurrentCell = row.Cells[0];
+                    try { _grid.FirstDisplayedScrollingRowIndex = Math.Max(0, row.Index - 2); } catch { }
+                }
+                SelectTreeNode(er.Index, er.SubIndex);
                 BindPropertyPanel(er);
                 break;
             }
@@ -322,113 +356,193 @@ public sealed class ObjectDictionaryView : UserControl
         string keyword = _txtSearch.Text.Trim();
         string areaKey = (_cboArea.SelectedItem as AreaFilterItem)?.Key ?? "ALL";
 
+        ushort? targetIndex = _selectedIndex;
+        byte? targetSubIndex = _selectedSubIndex;
+        int savedFirstRow = -1;
+        if (_grid.Rows.Count > 0 && _grid.Visible)
+        {
+            try { savedFirstRow = _grid.FirstDisplayedScrollingRowIndex; } catch { savedFirstRow = -1; }
+        }
+
         var filteredObjs = _document.Objects.Values
             .Where(o => MatchesArea(o.Index, areaKey) && MatchesKeyword(o, keyword))
             .ToList();
 
-        // 1. 重建 TreeView
-        _tree.BeginUpdate();
-        _tree.Nodes.Clear();
-
-        var groups = new Dictionary<string, TreeNode>(StringComparer.Ordinal);
-        foreach (var obj in filteredObjs)
+        _isRebuilding = true;
+        try
         {
-            string area = CiA301Helper.GetAreaName(obj.Index);
-            if (!groups.TryGetValue(area, out var groupNode))
-            {
-                groupNode = new TreeNode(area);
-                groups[area] = groupNode;
-                _tree.Nodes.Add(groupNode);
-            }
+            // 1. 重建 TreeView
+            _tree.BeginUpdate();
+            _tree.Nodes.Clear();
 
-            var objNode = new TreeNode($"0x{obj.Index:X4}  {obj.ParameterName}")
+            var groups = new Dictionary<string, TreeNode>(StringComparer.Ordinal);
+            foreach (var obj in filteredObjs)
             {
-                Tag = new EntryRef(obj.Index, null)
-            };
-            foreach (var sub in obj.SubObjects.Values)
-            {
-                objNode.Nodes.Add(new TreeNode($"sub{sub.SubIndex:X2}  {sub.ParameterName}")
+                string area = CiA301Helper.GetAreaName(obj.Index);
+                if (!groups.TryGetValue(area, out var groupNode))
                 {
-                    Tag = new EntryRef(obj.Index, sub.SubIndex)
-                });
+                    groupNode = new TreeNode(area);
+                    groups[area] = groupNode;
+                    _tree.Nodes.Add(groupNode);
+                }
+
+                var objNode = new TreeNode($"0x{obj.Index:X4}  {obj.ParameterName}")
+                {
+                    Tag = new EntryRef(obj.Index, null)
+                };
+                foreach (var sub in obj.SubObjects.Values)
+                {
+                    objNode.Nodes.Add(new TreeNode($"sub{sub.SubIndex:X2}  {sub.ParameterName}")
+                    {
+                        Tag = new EntryRef(obj.Index, sub.SubIndex)
+                    });
+                }
+                groupNode.Nodes.Add(objNode);
             }
-            groupNode.Nodes.Add(objNode);
-        }
-        if (filteredObjs.Count <= 80) _tree.ExpandAll();
-        else foreach (TreeNode n in _tree.Nodes) n.Expand();
-        _tree.EndUpdate();
+            if (filteredObjs.Count <= 80) _tree.ExpandAll();
+            else foreach (TreeNode n in _tree.Nodes) n.Expand();
+            _tree.EndUpdate();
 
-        // 2. 重建 DataGridView
-        _grid.SuspendLayout();
-        _grid.Rows.Clear();
+            // 2. 重建 DataGridView
+            _grid.SuspendLayout();
+            _grid.Rows.Clear();
 
-        foreach (var obj in filteredObjs)
-        {
-            int mainRow = _grid.Rows.Add(
-                $"0x{obj.Index:X4}",
-                obj.SubObjects.Count > 0 ? $"[{obj.SubObjects.Count}]" : "00",
-                obj.ParameterName,
-                obj.ObjectType.ToString().ToUpperInvariant(),
-                obj.IsComplex ? "-" : CiA301Helper.GetDataTypeDisplayName(obj.DataType),
-                obj.IsComplex ? "-" : CiA301Helper.ToEdsString(obj.AccessType, obj.RawAccessType),
-                obj.IsComplex ? string.Empty : obj.DefaultValue,
-                obj.IsComplex ? string.Empty : (obj.PdoMapping ? "Yes" : "No"));
-            _grid.Rows[mainRow].Tag = new EntryRef(obj.Index, null);
-            if (obj.IsComplex)
+            foreach (var obj in filteredObjs)
             {
-                _grid.Rows[mainRow].DefaultCellStyle.Font = UiPalette.FontUiBold;
-                _grid.Rows[mainRow].DefaultCellStyle.ForeColor = UiPalette.AccentBlue;
-            }
+                int mainRow = _grid.Rows.Add(
+                    $"0x{obj.Index:X4}",
+                    obj.SubObjects.Count > 0 ? $"[{obj.SubObjects.Count}]" : "00",
+                    obj.ParameterName,
+                    obj.ObjectType.ToString().ToUpperInvariant(),
+                    obj.IsComplex ? "-" : CiA301Helper.GetDataTypeDisplayName(obj.DataType),
+                    obj.IsComplex ? "-" : CiA301Helper.ToEdsString(obj.AccessType, obj.RawAccessType),
+                    obj.IsComplex ? string.Empty : obj.DefaultValue,
+                    obj.IsComplex ? string.Empty : (obj.PdoMapping ? "Yes" : "No"));
+                _grid.Rows[mainRow].Tag = new EntryRef(obj.Index, null);
+                if (obj.IsComplex)
+                {
+                    _grid.Rows[mainRow].DefaultCellStyle.Font = UiPalette.FontUiBold;
+                    _grid.Rows[mainRow].DefaultCellStyle.ForeColor = UiPalette.AccentBlue;
+                }
 
-            foreach (var sub in obj.SubObjects.Values)
+                foreach (var sub in obj.SubObjects.Values)
+                {
+                    int subRow = _grid.Rows.Add(
+                        $"  0x{obj.Index:X4}",
+                        $"{sub.SubIndex:X2}",
+                        $"    └ {sub.ParameterName}",
+                        sub.ObjectType.ToString().ToUpperInvariant(),
+                        CiA301Helper.GetDataTypeDisplayName(sub.DataType),
+                        CiA301Helper.ToEdsString(sub.AccessType, sub.RawAccessType),
+                        sub.DefaultValue,
+                        sub.PdoMapping ? "Yes" : "No");
+                    _grid.Rows[subRow].Tag = new EntryRef(obj.Index, sub.SubIndex);
+                }
+            }
+            _grid.ResumeLayout();
+
+            // 3. 精確還原選取項目與捲動位置
+            if (targetIndex.HasValue)
             {
-                int subRow = _grid.Rows.Add(
-                    $"  0x{obj.Index:X4}",
-                    $"{sub.SubIndex:X2}",
-                    $"    └ {sub.ParameterName}",
-                    sub.ObjectType.ToString().ToUpperInvariant(),
-                    CiA301Helper.GetDataTypeDisplayName(sub.DataType),
-                    CiA301Helper.ToEdsString(sub.AccessType, sub.RawAccessType),
-                    sub.DefaultValue,
-                    sub.PdoMapping ? "Yes" : "No");
-                _grid.Rows[subRow].Tag = new EntryRef(obj.Index, sub.SubIndex);
-            }
-        }
-        _grid.ResumeLayout();
+                var match = _grid.Rows.Cast<DataGridViewRow>()
+                    .FirstOrDefault(r => r.Tag is EntryRef er && er.Index == targetIndex.Value && er.SubIndex == targetSubIndex);
+                if (match != null)
+                {
+                    _grid.ClearSelection();
+                    match.Selected = true;
+                    if (match.Cells.Count > 0 && _grid.Visible)
+                    {
+                        _grid.CurrentCell = match.Cells[0];
+                    }
 
-        if (_selectedIndex.HasValue)
-        {
-            var match = _grid.Rows.Cast<DataGridViewRow>()
-                .FirstOrDefault(r => r.Tag is EntryRef er && er.Index == _selectedIndex && er.SubIndex == _selectedSubIndex);
-            if (match != null)
+                    RestoreGridScroll(match.Index, savedFirstRow);
+                    SelectTreeNode(targetIndex.Value, targetSubIndex);
+                    BindPropertyPanel((EntryRef)match.Tag!);
+                    return;
+                }
+            }
+
+            if (_grid.Rows.Count > 0 && _grid.Rows[0].Tag is EntryRef first)
             {
-                match.Selected = true;
-                BindPropertyPanel((EntryRef)match.Tag!);
-                return;
+                _grid.ClearSelection();
+                _grid.Rows[0].Selected = true;
+                _selectedIndex = first.Index;
+                _selectedSubIndex = first.SubIndex;
+                SelectTreeNode(first.Index, first.SubIndex);
+                BindPropertyPanel(first);
+            }
+            else
+            {
+                _selectedIndex = null;
+                _selectedSubIndex = null;
+                ClearPropertyPanel();
             }
         }
+        finally
+        {
+            _isRebuilding = false;
+        }
+    }
 
-        if (_grid.Rows.Count > 0 && _grid.Rows[0].Tag is EntryRef first)
+    private void RestoreGridScroll(int matchRowIndex, int savedFirstRow)
+    {
+        if (_grid.Rows.Count == 0 || !_grid.Visible) return;
+        try
         {
-            _grid.Rows[0].Selected = true;
-            BindPropertyPanel(first);
+            int visibleCount = Math.Max(1, _grid.DisplayedRowCount(includePartialRow: false));
+            if (savedFirstRow >= 0 && savedFirstRow < _grid.Rows.Count &&
+                matchRowIndex >= savedFirstRow && matchRowIndex < savedFirstRow + visibleCount)
+            {
+                _grid.FirstDisplayedScrollingRowIndex = savedFirstRow;
+            }
+            else
+            {
+                _grid.FirstDisplayedScrollingRowIndex = Math.Max(0, matchRowIndex - 3);
+            }
         }
-        else
+        catch
         {
-            ClearPropertyPanel();
+            // 控制項尚未完成版面配置時忽略捲動調整
         }
+    }
+
+    private void SelectTreeNode(ushort index, byte? subIndex)
+    {
+        var match = FindTreeNode(_tree.Nodes, index, subIndex);
+        if (match != null)
+        {
+            _tree.SelectedNode = match;
+            match.EnsureVisible();
+        }
+    }
+
+    private static TreeNode? FindTreeNode(TreeNodeCollection nodes, ushort index, byte? subIndex)
+    {
+        foreach (TreeNode n in nodes)
+        {
+            if (n.Tag is EntryRef er && er.Index == index && er.SubIndex == subIndex)
+                return n;
+            var child = FindTreeNode(n.Nodes, index, subIndex);
+            if (child != null) return child;
+        }
+        return null;
     }
 
     private void OnTreeAfterSelect(object? sender, TreeViewEventArgs e)
     {
+        if (_isRebuilding) return;
         if (e.Node?.Tag is not EntryRef target) return;
         foreach (DataGridViewRow row in _grid.Rows)
         {
             if (row.Tag is EntryRef er && er.Index == target.Index && er.SubIndex == target.SubIndex)
             {
                 row.Selected = true;
-                _grid.CurrentCell = row.Cells[0];
-                _grid.FirstDisplayedScrollingRowIndex = Math.Max(0, row.Index - 2);
+                if (_grid.Visible) _grid.CurrentCell = row.Cells[0];
+                try
+                {
+                    if (_grid.Visible) _grid.FirstDisplayedScrollingRowIndex = Math.Max(0, row.Index - 2);
+                }
+                catch { }
                 break;
             }
         }
@@ -436,6 +550,7 @@ public sealed class ObjectDictionaryView : UserControl
 
     private void OnGridSelectionChanged(object? sender, EventArgs e)
     {
+        if (_isRebuilding) return;
         if (_grid.SelectedRows.Count == 0) return;
         if (_grid.SelectedRows[0].Tag is EntryRef er)
         {
@@ -480,7 +595,6 @@ public sealed class ObjectDictionaryView : UserControl
                 _chkPropPdoMap.Checked = sub.PdoMapping;
                 _chkPropPdoMap.Enabled = true;
                 _txtPropMeta.Text = FormatMeta(sub.CommentLines, sub.ExtraKeys);
-                _btnAddSub.Enabled = true;
             }
             else
             {
@@ -507,10 +621,9 @@ public sealed class ObjectDictionaryView : UserControl
                 _chkPropPdoMap.Checked = obj.PdoMapping;
                 _chkPropPdoMap.Enabled = !complex;
                 _txtPropMeta.Text = FormatMeta(obj.CommentLines, obj.ExtraKeys);
-                _btnAddSub.Enabled = complex;
             }
             _btnApplyProp.Enabled = true;
-            _btnDelete.Enabled = true;
+            UpdateToolbarButtons();
         }
         finally
         {
@@ -534,8 +647,7 @@ public sealed class ObjectDictionaryView : UserControl
             _txtPropMeta.Text = string.Empty;
             _chkPropPdoMap.Checked = false;
             _btnApplyProp.Enabled = false;
-            _btnAddSub.Enabled = false;
-            _btnDelete.Enabled = false;
+            UpdateToolbarButtons();
         }
         finally
         {
@@ -543,11 +655,63 @@ public sealed class ObjectDictionaryView : UserControl
         }
     }
 
+    private void UpdateToolbarButtons()
+    {
+        if (_document == null || !_selectedIndex.HasValue || !_document.Objects.TryGetValue(_selectedIndex.Value, out var obj))
+        {
+            _btnAddSub.Enabled = false;
+            _btnAddSub.Text = "+ Sub (Complex Only)";
+            ApplyDisabledSubButtonStyle();
+            _toolTip.SetToolTip(_btnAddSub, "請先選取 ARRAY / RECORD 複合物件，才能新增 SubIndex");
+
+            _btnDelete.Enabled = false;
+            _btnDelete.Text = "Delete";
+            return;
+        }
+
+        if (obj.IsComplex)
+        {
+            _btnAddSub.Enabled = true;
+            _btnAddSub.Text = $"+ Sub → 0x{obj.Index:X4}";
+            _btnAddSub.FlatAppearance.BorderSize = 0;
+            _btnAddSub.FlatAppearance.MouseOverBackColor = Color.FromArgb(124, 58, 237);
+            _btnAddSub.BackColor = Color.FromArgb(109, 40, 217);
+            _btnAddSub.ForeColor = Color.White;
+            _btnAddSub.Font = UiPalette.FontUiBold;
+            _toolTip.SetToolTip(_btnAddSub, $"於複合物件 0x{obj.Index:X4} ({obj.ParameterName}) 底下新增一個 SubIndex");
+        }
+        else
+        {
+            _btnAddSub.Enabled = false;
+            _btnAddSub.Text = "+ Sub (Complex Only)";
+            ApplyDisabledSubButtonStyle();
+            _toolTip.SetToolTip(_btnAddSub, "僅 ARRAY / RECORD 複合物件可新增 SubIndex；單值 VAR 物件不支援子索引");
+        }
+
+        _btnDelete.Enabled = true;
+        _btnDelete.Text = _selectedSubIndex.HasValue
+            ? $"Delete 0x{obj.Index:X4}:{_selectedSubIndex.Value:X2}"
+            : $"Delete 0x{obj.Index:X4}";
+        _toolTip.SetToolTip(_btnDelete, _selectedSubIndex.HasValue
+            ? $"刪除子索引 0x{obj.Index:X4}:{_selectedSubIndex.Value:X2}"
+            : $"刪除整個物件 0x{obj.Index:X4}");
+    }
+
+    private void ApplyDisabledSubButtonStyle()
+    {
+        _btnAddSub.FlatAppearance.BorderSize = 1;
+        _btnAddSub.FlatAppearance.BorderColor = UiPalette.BorderColor;
+        _btnAddSub.BackColor = UiPalette.InputBack;
+        _btnAddSub.ForeColor = UiPalette.TextMuted;
+        _btnAddSub.Font = UiPalette.FontUiRegular;
+    }
+
     private void ApplyPropertyEdits()
     {
         if (_isBinding || _document == null || !_selectedIndex.HasValue) return;
         if (!_document.Objects.TryGetValue(_selectedIndex.Value, out var obj)) return;
 
+        bool wasComplex = obj.IsComplex;
         var dt = (_cboPropDataType.SelectedItem as DataTypeChoice)?.DataType ?? OdDataType.Unknown;
         string accessRaw = _cboPropAccess.Text.Trim();
         var access = CiA301Helper.ParseAccessType(accessRaw);
@@ -591,7 +755,56 @@ public sealed class ObjectDictionaryView : UserControl
 
         StatusReported?.Invoke(this, $"Updated {_lblPropTitle.Text}.");
         DocumentModified?.Invoke(this, EventArgs.Empty);
-        RebuildGridAndTree();
+
+        // 若結構（VAR ↔ Complex）未改變，直接原地更新該列與樹節點，完整保留捲動位置與選取狀態
+        if (obj.IsComplex == wasComplex)
+        {
+            UpdateCurrentRowAndNodeInPlace(obj);
+            UpdateToolbarButtons();
+        }
+        else
+        {
+            RebuildGridAndTree();
+        }
+    }
+
+    private void UpdateCurrentRowAndNodeInPlace(OdObject obj)
+    {
+        var row = _grid.Rows.Cast<DataGridViewRow>()
+            .FirstOrDefault(r => r.Tag is EntryRef er && er.Index == obj.Index && er.SubIndex == _selectedSubIndex);
+
+        if (_selectedSubIndex.HasValue && obj.SubObjects.TryGetValue(_selectedSubIndex.Value, out var sub))
+        {
+            _lblPropTitle.Text = $"0x{obj.Index:X4}:{sub.SubIndex:X2} (SubObject)";
+            if (row != null)
+            {
+                row.Cells["Name"].Value = $"    └ {sub.ParameterName}";
+                row.Cells["ObjType"].Value = sub.ObjectType.ToString().ToUpperInvariant();
+                row.Cells["DataType"].Value = CiA301Helper.GetDataTypeDisplayName(sub.DataType);
+                row.Cells["Access"].Value = CiA301Helper.ToEdsString(sub.AccessType, sub.RawAccessType);
+                row.Cells["Default"].Value = sub.DefaultValue;
+                row.Cells["PdoMap"].Value = sub.PdoMapping ? "Yes" : "No";
+            }
+
+            var node = FindTreeNode(_tree.Nodes, obj.Index, sub.SubIndex);
+            if (node != null) node.Text = $"sub{sub.SubIndex:X2}  {sub.ParameterName}";
+        }
+        else
+        {
+            _lblPropTitle.Text = $"0x{obj.Index:X4} ({obj.ObjectType})";
+            if (row != null)
+            {
+                row.Cells["Name"].Value = obj.ParameterName;
+                row.Cells["ObjType"].Value = obj.ObjectType.ToString().ToUpperInvariant();
+                row.Cells["DataType"].Value = obj.IsComplex ? "-" : CiA301Helper.GetDataTypeDisplayName(obj.DataType);
+                row.Cells["Access"].Value = obj.IsComplex ? "-" : CiA301Helper.ToEdsString(obj.AccessType, obj.RawAccessType);
+                row.Cells["Default"].Value = obj.IsComplex ? string.Empty : obj.DefaultValue;
+                row.Cells["PdoMap"].Value = obj.IsComplex ? string.Empty : (obj.PdoMapping ? "Yes" : "No");
+            }
+
+            var node = FindTreeNode(_tree.Nodes, obj.Index, null);
+            if (node != null) node.Text = $"0x{obj.Index:X4}  {obj.ParameterName}";
+        }
     }
 
     private void OnAddObjectClick(object? sender, EventArgs e)
@@ -621,13 +834,21 @@ public sealed class ObjectDictionaryView : UserControl
 
         var sub = dlg.CreatedSubObject;
         parent.SubObjects[sub.SubIndex] = sub;
-        parent.SubNumber = parent.SubObjects.Count;
+        if (sub.SubIndex != 0)
+        {
+            parent.SyncSubIndexCount(ensureSub0: true);
+        }
+        else
+        {
+            parent.SubNumber = parent.SubObjects.Count;
+        }
         _selectedIndex = parent.Index;
         _selectedSubIndex = sub.SubIndex;
 
         DocumentModified?.Invoke(this, EventArgs.Empty);
         RebuildGridAndTree();
-        StatusReported?.Invoke(this, $"Added 0x{parent.Index:X4}:{sub.SubIndex:X2}.");
+        string sub0Info = parent.SubObjects.TryGetValue(0, out var sub0) ? $" (sub0={sub0.DefaultValue})" : string.Empty;
+        StatusReported?.Invoke(this, $"Added 0x{parent.Index:X4}:{sub.SubIndex:X2}{sub0Info}.");
     }
 
     private void OnDeleteClick(object? sender, EventArgs e)
@@ -641,7 +862,14 @@ public sealed class ObjectDictionaryView : UserControl
             if (MessageBox.Show($"確定要刪除 0x{obj.Index:X4}:{subIdx:X2} 嗎？", "Confirm Delete", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
             obj.SubObjects.Remove(subIdx);
-            obj.SubNumber = obj.SubObjects.Count;
+            if (subIdx != 0)
+            {
+                obj.SyncSubIndexCount(ensureSub0: false);
+            }
+            else
+            {
+                obj.SubNumber = obj.SubObjects.Count;
+            }
             _selectedSubIndex = null;
         }
         else
