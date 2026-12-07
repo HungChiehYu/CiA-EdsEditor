@@ -1,0 +1,88 @@
+# -----------------------------------------------------------------------
+# Visual Studio 暫存目錄與使用者偏好設定 (User-specific files)
+# -----------------------------------------------------------------------
+.vs/
+*.suo
+*.user
+*.userosv
+*.userprefs
+*.sln.docstates
+
+# -----------------------------------------------------------------------
+# 建置輸出與中繼檔 (Build Results & Intermediate Output)
+# -----------------------------------------------------------------------
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+[Aa]rm/
+[Aa]rm64/
+bld/
+[Bb]uild/
+*.ilk
+*.aps
+*.intermediate
+*.ipch
+
+# 編譯除錯符號檔 (Symbols)
+*.pdb
+
+# -----------------------------------------------------------------------
+# NuGet 套件快取 (NuGet Packages)
+# -----------------------------------------------------------------------
+packages/
+!packages/repositories.config
+*.nupkg
+*.snupkg
+*.nuget.props
+*.nuget.targets
+project.lock.json
+project.assets.json
+
+# -----------------------------------------------------------------------
+# 封裝發布與壓縮封存檔 (Portable Releases & Archives)
+# -----------------------------------------------------------------------
+release-portable/
+dist/
+[Oo]utput/
+*.zip
+*.ZIP
+*.7z
+
+# -----------------------------------------------------------------------
+# 本地日誌、報表與測試結果 (Logs, Reports & Test Results)
+# -----------------------------------------------------------------------
+Logs/
+[Tt]est[Rr]esults/
+*.log
+*.tlog
+*.csv
+TestResult.xml
+*.trx
+*.coverage
+*.coveragexml
+
+# -----------------------------------------------------------------------
+# 暫存檔、備份檔與系統雜項 (Temp, Backup & OS Files)
+# -----------------------------------------------------------------------
+_backup_original/
+Backup*/
+*.tmp
+*.bak
+*.orig
+*~
+~$*
+Thumbs.db
+.DS_Store
+
+# -----------------------------------------------------------------------
+# 其他 IDE 與編輯器快取 (VS Code, JetBrains Rider)
+# -----------------------------------------------------------------------
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+.idea/
+*.DotSettings.user

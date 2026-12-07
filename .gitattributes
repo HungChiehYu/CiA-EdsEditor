@@ -1,0 +1,22 @@
+# 自動偵測文字檔案換行模式
+* text=auto
+
+# Windows 批次檔強制維持 CRLF（避免 cmd.exe 解析錯誤）
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# .NET 專案、原始碼、文件與 EDS/DCF 檔案統一採用 CRLF
+*.sln text eol=crlf
+*.cs text eol=crlf
+*.csproj text eol=crlf
+*.json text eol=crlf
+*.md text eol=crlf
+*.eds text eol=crlf
+*.dcf text eol=crlf
+*.txt text eol=crlf
+
+# 二進位資產禁止 Git 進行換行轉碼
+*.dll binary
+*.exe binary
+*.png binary
+*.ico binary

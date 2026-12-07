@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>CiA.EdsEditor.Core</RootNamespace>
+    <AssemblyName>CiA.EdsEditor.Core</AssemblyName>
+    <Description>CiA 301 / 306 EDS/DCF 解析、序列化、PDO 映射與合規驗證核心引擎</Description>
+  </PropertyGroup>
+
+</Project>
